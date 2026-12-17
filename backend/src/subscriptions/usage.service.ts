@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource, In, IsNull } from 'typeorm';
+import { DataSource, In, IsNull, LessThanOrEqual } from 'typeorm';
 import { AppException } from '../common/errors/app.exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { LimitPeriod, ScheduledPostStatus, SubscriptionStatus, UsageMetric } from '../common/enums';
@@ -39,12 +39,28 @@ const AI_METRICS = new Set<UsageMetric>([
 export class UsageService {
   constructor(@InjectDataSource() private readonly db: DataSource) {}
 
-  async getActivePlan(accountId: string): Promise<SubscriptionPlan | null> {
-    const sub = await this.db.getRepository(Subscription).findOne({
+  /**
+   * The account's live (active/trialing) subscription. One whose `current_period_end`
+   * has passed is marked EXPIRED here and null is returned, so the account drops to the
+   * default plan. A null end date never expires.
+   */
+  async findLiveSubscription(accountId: string, withLimits = false): Promise<Subscription | null> {
+    const repo = this.db.getRepository(Subscription);
+    const sub = await repo.findOne({
       where: { userId: accountId, status: In([SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING]) },
-      relations: { plan: true },
+      relations: { plan: withLimits ? { limits: true } : true },
       order: { createdAt: 'DESC' },
     });
+    if (!sub?.currentPeriodEnd || sub.currentPeriodEnd.getTime() > Date.now()) return sub;
+    await repo.update(
+      { userId: accountId, status: In([SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING]), currentPeriodEnd: LessThanOrEqual(new Date()) },
+      { status: SubscriptionStatus.EXPIRED },
+    );
+    return null;
+  }
+
+  async getActivePlan(accountId: string): Promise<SubscriptionPlan | null> {
+    const sub = await this.findLiveSubscription(accountId);
     if (sub?.plan) return sub.plan;
     return this.db.getRepository(SubscriptionPlan).findOne({ where: { isDefault: true, isActive: true } });
   }

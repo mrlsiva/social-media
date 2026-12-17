@@ -16,12 +16,22 @@ interface AccountRow {
   createdAt: string;
   status: string | null;
   since: string | null;
+  until: string | null;
   source: string | null;
   planCode: string | null;
   planName: string | null;
   isDefaultPlan: boolean;
   aiUsage: Record<string, number>;
 }
+
+/** How long an assigned plan lasts; 0 = never expires. The account drops to the default plan afterwards. */
+const DURATIONS = [
+  { months: 1, label: '1 month' },
+  { months: 3, label: '3 months' },
+  { months: 6, label: '6 months' },
+  { months: 12, label: '1 year' },
+  { months: 0, label: 'No expiry' },
+];
 
 const USAGE_COLUMNS = [
   { metric: 'ai_image', label: 'Images' },
@@ -66,6 +76,9 @@ const USAGE_COLUMNS = [
                   <div class="muted small">
                     @if (a.isDefaultPlan) { Default plan } @else if (a.since) { Since {{ a.since | date: 'd MMM y' }}{{ a.source === 'manual' ? ' · set by admin' : '' }} }
                   </div>
+                  @if (!a.isDefaultPlan) {
+                    <div class="muted small">{{ a.until ? 'Expires ' + (a.until | date: 'd MMM y') : 'No expiry' }}</div>
+                  }
                 </td>
                 @for (c of usageColumns; track c.metric) {
                   <td class="small">{{ a.aiUsage[c.metric] ?? 0 }} / {{ limitLabel(a.planCode, c.metric) }}</td>
@@ -75,8 +88,13 @@ const USAGE_COLUMNS = [
                     <select class="select" style="min-width:150px" [(ngModel)]="selected[a.id]">
                       @for (p of plans(); track p.code) { <option [value]="p.code">{{ p.name }} ({{ priceLabel(p) }})</option> }
                     </select>
-                    <button class="btn btn-sm btn-primary" type="button" [disabled]="!selected[a.id] || selected[a.id] === a.planCode || busy() === a.id" (click)="change(a)">
-                      {{ busy() === a.id ? 'Saving...' : 'Apply' }}
+                    @if (!isDefault(selected[a.id])) {
+                      <select class="select" style="min-width:110px" [(ngModel)]="duration[a.id]">
+                        @for (d of durations; track d.months) { <option [ngValue]="d.months">{{ d.label }}</option> }
+                      </select>
+                    }
+                    <button class="btn btn-sm btn-primary" type="button" [disabled]="!selected[a.id] || (selected[a.id] === a.planCode && isDefault(a.planCode)) || busy() === a.id" (click)="change(a)">
+                      {{ busy() === a.id ? 'Saving...' : selected[a.id] === a.planCode ? 'Renew' : 'Apply' }}
                     </button>
                   </div>
                 </td>
@@ -112,6 +130,8 @@ export class AdminSubscriptionsPage implements OnInit {
   protected readonly usageColumns = USAGE_COLUMNS;
   protected search = '';
   protected selected: Record<string, string> = {};
+  protected duration: Record<string, number> = {};
+  protected readonly durations = DURATIONS;
 
   ngOnInit(): void {
     this.api.get<Plan[]>('/subscriptions/admin/plans').subscribe({
@@ -128,6 +148,7 @@ export class AdminSubscriptionsPage implements OnInit {
     this.api.list<AccountRow>('/subscriptions/admin/accounts', { page, limit: 20, search: this.search.trim() || undefined }).subscribe({
       next: ({ items, meta }) => {
         this.selected = Object.fromEntries(items.map((a) => [a.id, a.planCode ?? '']));
+        this.duration = Object.fromEntries(items.map((a) => [a.id, 1]));
         this.accounts.set(items);
         this.meta.set(meta);
       },
@@ -137,9 +158,22 @@ export class AdminSubscriptionsPage implements OnInit {
 
   protected change(a: AccountRow) {
     const plan = this.plans().find((p) => p.code === this.selected[a.id]);
-    if (!plan || !confirm(`Change ${a.email} from ${a.planName ?? 'no plan'} to ${plan.name}?`)) return;
+    if (!plan) return;
+    // The default (Free) plan never expires; paid plans last the chosen number of months.
+    const months = plan.isDefault ? 0 : (this.duration[a.id] ?? 1);
+    const end = months ? new Date() : null;
+    end?.setMonth(end.getMonth() + months);
+    const until = end ? ` until ${end.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : '';
+    const verb = plan.code === a.planCode ? 'Renew' : `Change ${a.email} from ${a.planName ?? 'no plan'} to`;
+    if (!confirm(`${verb} ${plan.name}${until}${plan.code === a.planCode ? ` for ${a.email}` : ''}?`)) return;
     this.busy.set(a.id);
-    this.api.post('/subscriptions/admin/assign', { userId: a.id, planCode: plan.code, externalProvider: 'manual' }).subscribe({
+    this.api.post('/subscriptions/admin/assign', {
+      userId: a.id,
+      planCode: plan.code,
+      externalProvider: 'manual',
+      billingCycle: months === 12 ? 'yearly' : 'monthly',
+      currentPeriodEnd: end?.toISOString(),
+    }).subscribe({
       next: () => {
         this.busy.set(null);
         this.toast.success(`${a.email} is now on ${plan.name}`);
@@ -150,6 +184,10 @@ export class AdminSubscriptionsPage implements OnInit {
         this.toast.error(e);
       },
     });
+  }
+
+  protected isDefault(planCode: string | null | undefined): boolean {
+    return !!planCode && planCode === this.defaultCode();
   }
 
   protected limitLabel(planCode: string | null, metric: string): string {

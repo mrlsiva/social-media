@@ -24,6 +24,8 @@ export interface AdminAccountRow {
   createdAt: Date;
   status: string | null;
   since: Date | null;
+  /** When the plan expires; null = never. */
+  until: Date | null;
   source: string | null;
   planCode: string | null;
   planName: string | null;
@@ -67,11 +69,7 @@ export class SubscriptionsService {
   }
 
   async getCurrent(userId: string) {
-    const subscription = await this.subscriptions.findOne({
-      where: { userId, status: In([SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING]) },
-      relations: { plan: { limits: true } },
-      order: { createdAt: 'DESC' },
-    });
+    const subscription = await this.usage.findLiveSubscription(userId, true);
     const plan = subscription?.plan ?? (await this.usage.getActivePlan(userId));
     return {
       subscription: subscription
@@ -98,6 +96,10 @@ export class SubscriptionsService {
     if (!(await this.subscriptions.manager.exists(User, { where: { id: dto.userId } }))) {
       throw AppException.notFound(ErrorCode.NOT_FOUND, 'User not found');
     }
+    const periodEnd = dto.currentPeriodEnd ? new Date(dto.currentPeriodEnd) : null;
+    if (periodEnd && periodEnd.getTime() <= Date.now()) {
+      throw new AppException(ErrorCode.VALIDATION_FAILED, 'The plan end date must be in the future');
+    }
 
     await this.subscriptions.update(
       { userId: dto.userId, status: In([SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING]) },
@@ -110,7 +112,7 @@ export class SubscriptionsService {
         status: SubscriptionStatus.ACTIVE,
         billingCycle: dto.billingCycle ?? 'monthly',
         currentPeriodStart: new Date(),
-        currentPeriodEnd: dto.currentPeriodEnd ? new Date(dto.currentPeriodEnd) : null,
+        currentPeriodEnd: periodEnd,
         externalProvider: dto.externalProvider ?? null,
         externalId: dto.externalId ?? null,
       }),
@@ -121,7 +123,11 @@ export class SubscriptionsService {
   async listAccounts(query: PaginationQueryDto): Promise<PaginatedResult<AdminAccountRow>> {
     const qb = this.subscriptions.manager
       .createQueryBuilder(User, 'u')
-      .leftJoin(Subscription, 's', 's.user_id = u.id AND s.status IN (:...live)', { live: [SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING] })
+      // An overdue subscription counts as expired here even before UsageService flips its status.
+      .leftJoin(Subscription, 's', 's.user_id = u.id AND s.status IN (:...live) AND (s.current_period_end IS NULL OR s.current_period_end > :now)', {
+        live: [SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIALING],
+        now: new Date(),
+      })
       .leftJoin(SubscriptionPlan, 'p', 'p.id = s.plan_id')
       .select([
         'u.id AS id',
@@ -132,6 +138,7 @@ export class SubscriptionsService {
         'u.created_at AS createdAt',
         's.status AS status',
         's.current_period_start AS since',
+        's.current_period_end AS until',
         's.external_provider AS source',
         'p.code AS planCode',
         'p.name AS planName',

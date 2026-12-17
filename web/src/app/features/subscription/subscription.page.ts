@@ -1,4 +1,4 @@
-import { CurrencyPipe } from '@angular/common';
+import { CurrencyPipe, DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, OnInit, inject, signal } from '@angular/core';
 import { ApiService } from '../../core/api.service';
 import { CurrentSubscription, Plan, UsageSnapshot } from '../../core/models';
@@ -19,7 +19,7 @@ const LABELS: Record<string, string> = {
 
 @Component({
   selector: 'app-subscription-page',
-  imports: [Icon, CurrencyPipe],
+  imports: [Icon, CurrencyPipe, DatePipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="page">
@@ -27,7 +27,8 @@ const LABELS: Record<string, string> = {
 
       @if (current(); as c) {
         <div class="card">
-          <div class="card-header"><h2>Current plan: {{ c.plan?.name ?? 'None' }}</h2><span class="badge badge-success">{{ c.subscription?.status ?? 'active' }}</span></div>
+          <div class="card-header"><h2>Current plan: {{ c.plan?.name ?? 'None' }}</h2><span class="badge badge-success">{{ c.subscription?.status ?? 'active' }}</span>
+            @if (c.subscription?.currentPeriodEnd; as end) { <span class="muted small">Ends on {{ end | date: 'd MMM y' }}, after which you move to the free plan</span> }</div>
           <div class="card-body usage">
             @for (u of shown(c.usage); track u.metric) {
               <div class="meter">
