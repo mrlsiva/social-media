@@ -184,6 +184,9 @@ export class AiGenerationQueryDto extends PaginationQueryDto {
 }
 
 export class CampaignPlanBriefDto extends AiBriefDto {
+  /** Taken from the campaign by the server, so the client does not send it. */
+  @ApiPropertyOptional() @IsOptional() @IsUUID() override brandId!: string;
+
   @ApiPropertyOptional({ example: '10:00', description: 'Suggested daily posting time (HH:mm, brand timezone)' })
   @IsOptional() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
   postingTime?: string;
